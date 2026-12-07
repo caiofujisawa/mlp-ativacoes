@@ -1,0 +1,14 @@
+{
+  "statistic": 23.139410187667576,
+  "pvalue": 0.0016118721327156983,
+  "mean_rank": {
+    "sigmoid": 7.3,
+    "tanh": 3.55,
+    "relu": 4.15,
+    "leaky_relu": 4.3,
+    "elu": 4.6,
+    "selu": 5.2,
+    "gelu": 2.85,
+    "swish": 4.05
+  }
+}
