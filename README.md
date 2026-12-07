@@ -2,7 +2,7 @@
 
 Estudo experimental sobre como a **função de ativação** e a **arquitetura** (profundidade × largura) afetam a acurácia, a velocidade de convergência e o fluxo de gradiente de um Perceptron Multicamadas (MLP). A rede foi implementada **do zero em NumPy**, sem frameworks de deep learning, para que toda a matemática (propagação, retropropagação, inicialização e otimizador) fique explícita no código.
 
-> Trabalho acadêmico — Bruno Marques Freitas. Artigo técnico: [docs/Artigo_MLP_Ativacoes.pdf](docs/Artigo_MLP_Ativacoes.pdf).
+> Trabalho acadêmico — Caio Issao de Barros Fujisawa, Bruno Marques Freitas, Lucas Kenji Leite Konda, Samuel Pereira Barreto e Andrei Santos de Oliveira. Artigo técnico: [docs/Artigo_MLP_Ativacoes.pdf](docs/Artigo_MLP_Ativacoes.pdf).
 
 ## Sumário
 - [Tecnologias](#tecnologias)
