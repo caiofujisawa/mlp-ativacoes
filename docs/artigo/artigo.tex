@@ -1,0 +1,346 @@
+\documentclass[11pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{mathptmx}
+\usepackage[a4paper,top=2.5cm,bottom=2.5cm,left=2.5cm,right=2.5cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{float}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{setspace}
+\usepackage[round,authoryear]{natbib}
+\usepackage[hidelinks]{hyperref}
+\usepackage{xcolor}
+
+% Português sem pacote de idioma: nomes e hifenização
+\renewcommand{\figurename}{Figura}
+\renewcommand{\tablename}{Tabela}
+\renewcommand{\refname}{Referências}
+\renewcommand{\abstractname}{Resumo}
+\hyphenpenalty=10000
+\exhyphenpenalty=10000
+\emergencystretch=3em
+\setlength{\parskip}{0.35em}
+\setstretch{1.15}
+\bibpunct{(}{)}{;}{a}{,}{,}
+
+\title{\textbf{Influência de funções de ativação e arquitetura no desempenho de redes neurais MLP}}
+\author{Bruno Marques Freitas}
+\date{Dezembro de 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent Este trabalho avalia experimentalmente como a função de ativação e a arquitetura (profundidade e largura) influenciam o desempenho de um Perceptron Multicamadas (MLP). Uma MLP foi implementada do zero em NumPy, com retropropagação verificada por diferenças finitas e otimizador Adam, e treinada no conjunto \textit{Optical Recognition of Handwritten Digits} (1.797 imagens, 10 classes). Foram comparadas oito ativações (Sigmoide, Tanh, ReLU, Leaky ReLU, ELU, SELU, GELU e Swish) em 304 treinamentos distribuídos em quatro experimentos, além de uma análise do fluxo de gradiente por camada. Em uma rede rasa [128, 64], as ativações modernas ficaram estatisticamente empatadas (97,0\%--97,3\% de acurácia) e apenas a sigmoide ficou atrás (96,1\%), embora o teste de Friedman tenha indicado diferença global ($\chi^2 = 23{,}14$; $p = 0{,}0016$). Ao aprofundar a rede para oito camadas ocultas, as diferenças cresceram: a SELU manteve 96,2\%, a ReLU caiu para 92,5\% e a sigmoide para 51,3\%. A análise de gradiente mostrou que, com sigmoide, a norma do gradiente na primeira camada é cerca de $10^{6}$ vezes menor que na camada de saída. Conclui-se que a escolha da ativação ganha importância à medida que a rede aprofunda e que, para conjuntos pequenos, redes largas e rasas superaram redes profundas.
+
+\medskip
+\noindent\textbf{Palavras-chave:} redes neurais; perceptron multicamadas; funções de ativação; gradiente que desaparece; arquitetura de redes.
+\end{abstract}
+
+\section{Introdução}
+
+O Perceptron Multicamadas (MLP) é a forma mais básica de rede neural profunda: uma sequência de camadas totalmente conectadas em que cada neurônio aplica uma transformação afim seguida de uma função de ativação não linear. Sem essa não linearidade, qualquer composição de camadas se reduziria a uma única transformação linear \citep{goodfellow2016}. A popularização do algoritmo de retropropagação \citep{rumelhart1986} permitiu treinar essas redes ajustando os pesos para minimizar o erro de saída, e resultados teóricos mostraram que uma única camada oculta com ativação sigmoidal é capaz de aproximar qualquer função contínua com precisão arbitrária, desde que haja neurônios suficientes \citep{cybenko1989,hornik1989}.
+
+Na prática, porém, duas decisões de projeto determinam se a rede de fato aprende: \textbf{qual função de ativação usar} e \textbf{quantas camadas e neurônios empregar}. Durante décadas a sigmoide e a tangente hiperbólica foram o padrão, mas \citet{glorot2010} mostraram que a sigmoide, combinada com inicialização aleatória, leva as camadas superiores à saturação e dificulta o treinamento de redes profundas. A unidade linear retificada (ReLU), proposta por \citet{nair2010} e analisada por \citet{glorot2011}, contornou parte do problema e tornou-se o padrão. Desde então surgiram diversas alternativas, como Leaky ReLU \citep{maas2013}, PReLU \citep{he2015}, ELU \citep{clevert2016}, SELU \citep{klambauer2017}, GELU \citep{hendrycks2016} e Swish \citep{ramachandran2017}. Segundo \citet{ramachandran2017}, nenhuma delas substituiu a ReLU de forma ampla porque os ganhos variam entre modelos e conjuntos de dados. O levantamento de \citet{dubey2022}, que compara 18 ativações em diferentes tipos de rede e dados, reforça que a melhor escolha depende do contexto.
+
+Em paralelo, a teoria sobre arquitetura sugere que profundidade e largura não são intercambiáveis. \citet{eldan2016} provaram que existem funções representáveis por uma rede de 3 camadas que exigiriam largura exponencial em uma rede de 2 camadas, enquanto \citet{lu2017} mostraram que redes ReLU de largura limitada também são aproximadores universais, desde que suficientemente profundas.
+
+Diante disso, este trabalho tem como objetivo \textbf{medir experimentalmente a influência da função de ativação e da arquitetura no desempenho de uma MLP}, respondendo a quatro perguntas: (i) qual ativação rende mais em uma rede rasa; (ii) como profundidade e largura interagem com a ativação; (iii) se o gradiente chega às primeiras camadas em uma rede profunda; e (iv) como cada ativação se comporta quando a rede é aprofundada. O código, os dados brutos e as figuras estão disponíveis no repositório do projeto.
+
+\section{Fundamentação teórica}
+
+\subsection{Perceptron Multicamadas e retropropagação}
+
+Uma MLP com $L$ camadas calcula, para cada camada $l$, a pré-ativação $\mathbf{z}^{(l)} = \mathbf{a}^{(l-1)}\mathbf{W}^{(l)} + \mathbf{b}^{(l)}$ e a ativação $\mathbf{a}^{(l)} = f(\mathbf{z}^{(l)})$, com $\mathbf{a}^{(0)} = \mathbf{x}$. Na classificação multiclasse, a última camada usa a função softmax e a perda é a entropia cruzada. A retropropagação aplica a regra da cadeia para obter o gradiente de cada camada:
+\begin{equation}
+\boldsymbol{\delta}^{(l)} = \left(\boldsymbol{\delta}^{(l+1)}\,\mathbf{W}^{(l+1)\top}\right) \odot f'\!\left(\mathbf{z}^{(l)}\right), \qquad
+\frac{\partial \mathcal{L}}{\partial \mathbf{W}^{(l)}} = \mathbf{a}^{(l-1)\top}\boldsymbol{\delta}^{(l)}.
+\label{eq:backprop}
+\end{equation}
+A Equação~\ref{eq:backprop} evidencia o papel da ativação no aprendizado: o sinal de erro é multiplicado por $f'(\mathbf{z})$ a cada camada que atravessa \citep{haykin2001,goodfellow2016}.
+
+\subsection{O problema do gradiente que desaparece}
+
+Se $|f'(z)| < 1$ na maior parte do domínio, o produto de derivadas ao longo de muitas camadas tende a zero, e as camadas próximas à entrada praticamente deixam de aprender. \citet{hochreiter1998} analisou formalmente esse decaimento do fluxo de erro. A derivada da sigmoide tem valor máximo de 0,25; portanto, em uma rede com dez camadas, o gradiente pode ser atenuado por um fator da ordem de $0{,}25^{10} \approx 10^{-6}$. \citet{glorot2010} associaram a dificuldade de treino aos valores singulares do jacobiano de cada camada e propuseram a inicialização que leva seus nomes (Xavier/Glorot), que preserva a variância das ativações e dos gradientes. Para retificadores, \citet{he2015} derivaram uma inicialização própria, com variância $2/n_{\text{entrada}}$.
+
+\subsection{Funções de ativação avaliadas}
+
+A Tabela~\ref{tab:ativacoes} resume as oito funções comparadas e a Figura~\ref{fig:ativacoes} mostra suas curvas e derivadas.
+
+\begin{table}[!htbp]
+\centering
+\caption{Funções de ativação avaliadas.}
+\label{tab:ativacoes}
+\footnotesize
+\begin{tabular}{@{}ll>{\raggedright\arraybackslash}p{6.2cm}@{}}
+\toprule
+Ativação & Definição $f(z)$ & Característica principal \\
+\midrule
+Sigmoide & $1/(1+e^{-z})$ & Saturada nos dois lados; saída não centrada em zero \\
+Tanh & $\tanh(z)$ & Saturada; centrada em zero; derivada máxima 1 \\
+ReLU & $\max(0,z)$ & Não satura para $z>0$; esparsa; pode ``morrer'' \\
+Leaky ReLU & $\max(0{,}01z,\,z)$ & Inclinação pequena para $z<0$ evita neurônios mortos \\
+ELU & $z$ se $z>0$; $\alpha(e^{z}-1)$ caso contrário & Valores negativos aproximam a média de zero \\
+SELU & $\lambda\,\mathrm{ELU}_{\alpha}(z)$, $\alpha\approx1{,}673$, $\lambda\approx1{,}051$ & Auto-normalizante em redes totalmente conectadas \\
+GELU & $z\,\Phi(z)$ & Suave; pondera a entrada pela sua magnitude \\
+Swish & $z\,\sigma(z)$ & Suave e não monotônica; auto-portão \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+A ReLU mantém derivada igual a 1 para entradas positivas, o que evita a atenuação do gradiente; porém, como observam \citet{clevert2016}, suas saídas são sempre não negativas e têm média positiva, o que introduz um deslocamento de viés na camada seguinte. Além disso, neurônios cuja pré-ativação fica negativa para todas as entradas deixam de receber gradiente --- o fenômeno do ``neurônio morto'', que \citet{lu2020} provaram tornar-se cada vez mais provável à medida que a profundidade cresce. ELU e SELU produzem valores negativos e aproximam a média das ativações de zero; na SELU, as constantes $\alpha$ e $\lambda$ foram escolhidas para que média e variância convirjam para 0 e 1 ao longo das camadas \citep{klambauer2017}. GELU e Swish são versões suaves da ReLU que permitem pequenos valores negativos e são não monotônicas \citep{hendrycks2016,ramachandran2017}.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth]{../../figures/fig1_ativacoes.png}
+\caption{Funções de ativação (esquerda) e suas derivadas (direita). A derivada da sigmoide não passa de 0,25.}
+\label{fig:ativacoes}
+\end{figure}
+
+\subsection{Profundidade e largura}
+
+O teorema da aproximação universal garante expressividade para redes de uma camada oculta, mas não diz quantos neurônios são necessários nem se o treinamento os encontrará \citep{cybenko1989,hornik1989}. Os resultados de \citet{eldan2016} indicam que a profundidade pode ser exponencialmente mais eficiente que a largura para certas funções, e \citet{lu2017} mostram que a largura também impõe limites à expressividade. Na prática, redes mais profundas são mais difíceis de otimizar e mais propensas a sobreajuste em conjuntos pequenos, o que torna a escolha da arquitetura uma questão empírica.
+
+\section{Metodologia}
+
+\subsection{Conjunto de dados}
+
+Foi utilizado o \textit{Optical Recognition of Handwritten Digits} \citep{alpaydin1998}, na versão de 1.797 amostras distribuída com o scikit-learn \citep{pedregosa2011}. Cada amostra é uma imagem $8\times8$ de um dígito manuscrito, com 64 atributos inteiros entre 0 e 16, e as 10 classes são balanceadas. Os dados foram divididos de forma estratificada em 60\% treino (1.077), 20\% validação (360) e 20\% teste (360). Os atributos foram padronizados (média zero e desvio-padrão unitário) com estatísticas calculadas somente no treino, para evitar vazamento de informação.
+
+\subsection{Implementação}
+
+A MLP foi implementada do zero em Python com NumPy, sem frameworks de aprendizado profundo, para que propagação, retropropagação, inicialização e otimizador ficassem explícitos. A camada de saída usa softmax com entropia cruzada. A corretude dos gradientes analíticos foi verificada por diferenças finitas centrais para as oito ativações, com erro relativo máximo de $4{,}4\times10^{-8}$. Os demais detalhes são:
+\begin{itemize}\setlength\itemsep{0.1em}
+\item \textbf{Otimizador:} Adam \citep{kingma2015} com taxa de aprendizado $10^{-3}$, $\beta_1=0{,}9$, $\beta_2=0{,}999$;
+\item \textbf{Treino:} mini-lotes de 64 amostras durante 100 épocas, com seleção do modelo pela melhor acurácia de validação;
+\item \textbf{Inicialização casada com a ativação:} Xavier/Glorot para sigmoide e tanh \citep{glorot2010}, He para a família ReLU, GELU e Swish \citep{he2015} e LeCun para SELU \citep{klambauer2017}; a camada de saída usa Xavier;
+\item \textbf{Sem regularização} explícita (dropout, decaimento de pesos ou normalização em lote), para isolar o efeito da ativação e da arquitetura.
+\end{itemize}
+
+\subsection{Desenho experimental}
+
+Foram realizados quatro experimentos (Tabela~\ref{tab:experimentos}), totalizando 304 treinamentos e 40 medições de gradiente. Sementes aleatórias diferentes alteram a inicialização dos pesos e a ordem dos mini-lotes; a divisão dos dados foi mantida fixa.
+
+\begin{table}[!htbp]
+\centering
+\caption{Experimentos realizados.}
+\label{tab:experimentos}
+\small
+\begin{tabular}{@{}lp{12.4cm}r@{}}
+\toprule
+Exp. & Configuração & Execuções \\
+\midrule
+E1 & Rede rasa [128, 64]; 8 ativações $\times$ 10 sementes & 80 \\
+E2 & Profundidade $\{1,2,4,8\}$ $\times$ largura $\{16,64,256\}$ $\times$ \{Sigmoide, Tanh, ReLU, GELU\} $\times$ 3 sementes & 144 \\
+E3 & Rede $10\times64$ na inicialização; norma $\lVert\partial\mathcal{L}/\partial\mathbf{W}^{(l)}\rVert$ por camada; 8 ativações $\times$ 5 sementes & 40 \\
+E4 & Rede profunda $[64]\times8$; 8 ativações $\times$ 5 sementes & 40 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+As métricas registradas foram: acurácia e F1-macro no teste; número de épocas até atingir 95\% de acurácia na validação (velocidade de convergência); época do melhor modelo; tempo de treino; e fração de neurônios mortos (unidades ocultas com saída nula para todas as amostras de treino). No E1, a diferença global entre as ativações foi avaliada com o teste de Friedman, e cada ativação foi comparada à ReLU pelo teste de postos sinalizados de Wilcoxon pareado por semente, com correção de Holm para comparações múltiplas (nível de significância de 5\%).
+
+\section{Resultados e discussão}
+
+\subsection{E1 --- Ativações em uma rede rasa}
+
+A Tabela~\ref{tab:e1} e a Figura~\ref{fig:e1} apresentam os resultados da rede [128, 64] (17.226 parâmetros). Sete das oito ativações ficaram entre 96,9\% e 97,3\% de acurácia, com desvios-padrão entre 0,4 e 0,9 ponto percentual --- ou seja, a variação entre sementes é da mesma ordem que a diferença entre as funções. A GELU obteve a maior média (97,31\%) e o melhor posto médio (2,85), seguida pela tanh (97,28\%; posto 3,55). A sigmoide teve o pior desempenho (96,08\%; posto 7,30).
+
+\begin{table}[!htbp]
+\centering
+\caption{E1 --- Rede [128, 64], média $\pm$ desvio-padrão de 10 sementes.}
+\label{tab:e1}
+\small
+\begin{tabular}{@{}lccccc@{}}
+\toprule
+Ativação & Acurácia (\%) & F1-macro (\%) & Épocas até 95\% & Melhor época & Tempo (s) \\
+\midrule
+GELU       & \textbf{97,31 $\pm$ 0,72} & \textbf{97,27} & 9,2  & 56,8 & 1,87 \\
+Tanh       & 97,28 $\pm$ 0,41 & 97,22 & 5,9  & 46,1 & 0,81 \\
+Leaky ReLU & 97,14 $\pm$ 0,80 & 97,10 & 10,5 & 58,8 & 0,79 \\
+Swish      & 97,14 $\pm$ 0,64 & 97,10 & 8,3  & 48,6 & 1,10 \\
+ReLU       & 97,03 $\pm$ 0,90 & 96,98 & 10,6 & 53,8 & \textbf{0,74} \\
+ELU        & 96,97 $\pm$ 0,63 & 96,93 & 8,4  & 71,8 & 0,94 \\
+SELU       & 96,92 $\pm$ 0,71 & 96,86 & \textbf{5,3} & 54,3 & 0,90 \\
+Sigmoide   & 96,08 $\pm$ 0,75 & 96,02 & 21,3 & 77,6 & 1,06 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.85\linewidth]{../../figures/fig2_e1_acuracia.png}
+\caption{E1 --- Distribuição da acurácia no teste por ativação (cada ponto é uma semente).}
+\label{fig:e1}
+\end{figure}
+
+O teste de Friedman rejeitou a hipótese de que todas as ativações têm o mesmo desempenho ($\chi^2 = 23{,}14$; $p = 0{,}0016$). Nas comparações pareadas com a ReLU, porém, nenhuma diferença permaneceu significativa após a correção de Holm: os menores $p$ brutos foram os da GELU (+0,28 p.p.; $p = 0{,}031$) e da sigmoide ($-$0,94 p.p.; $p = 0{,}035$), ambos com $p$ ajustado de 0,22. Assim, a diferença global detectada pelo Friedman é explicada principalmente pela sigmoide, enquanto as ativações modernas ficaram empatadas com a ReLU nessa rede rasa. Esse resultado está de acordo com a observação de \citet{ramachandran2017} de que os ganhos das alternativas à ReLU tendem a ser pequenos e inconsistentes.
+
+Onde as ativações se diferenciaram de forma mais clara foi na \textbf{velocidade de convergência} (Figura~\ref{fig:curvas}). A SELU e a tanh atingiram 95\% de acurácia na validação em cerca de 5--6 épocas, a ReLU em 10,6 e a sigmoide em 21,3 --- quatro vezes mais lenta que a SELU. A sigmoide também foi a única cujo melhor modelo apareceu, em média, perto do fim do treino (época 77,6), sinal de que ainda estava aprendendo. Vale notar que a perda de validação final da sigmoide ficou abaixo da das ativações retificadas, mesmo com acurácia menor: as redes ReLU, GELU e Swish zeraram a perda de treino e passaram a produzir previsões excessivamente confiantes, o que eleva a entropia cruzada nos poucos erros. Em custo computacional, GELU e Swish foram respectivamente 2,5 e 1,5 vez mais lentas que a ReLU, por dependerem de funções exponenciais e hiperbólicas.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.85\linewidth]{../../figures/fig3_e1_curvas.png}
+\caption{E1 --- Perda de validação média por época (escala logarítmica).}
+\label{fig:curvas}
+\end{figure}
+
+\subsection{E2 --- Profundidade e largura}
+
+A Figura~\ref{fig:e2} mostra a acurácia média para cada combinação de profundidade, largura e ativação. Três padrões se destacam.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=\linewidth]{../../figures/fig4_e2_arquitetura.png}
+\caption{E2 --- Acurácia média no teste (\%) por profundidade e largura, para quatro ativações.}
+\label{fig:e2}
+\end{figure}
+
+Primeiro, \textbf{neste conjunto de dados, aumentar a profundidade piorou todas as ativações} e aumentar a largura sempre ajudou. A melhor configuração de todo o estudo foi a mais rasa e larga: ReLU com uma camada de 256 neurônios (98,06\%). Isso é coerente com o teorema da aproximação universal \citep{cybenko1989,hornik1989}: para um problema de 64 atributos e 1.077 exemplos, uma camada larga já tem capacidade suficiente, e camadas adicionais acrescentam parâmetros (até 479.754 na rede $8\times256$) e dificuldade de otimização sem benefício correspondente. As vantagens teóricas da profundidade \citep{eldan2016} pressupõem funções-alvo mais complexas e mais dados.
+
+Segundo, \textbf{a sensibilidade à profundidade depende fortemente da ativação}. A sigmoide caiu de 94,7\% (1 camada) para 19,9\% (8 camadas) com largura 16 --- praticamente o acerto ao acaso de 10\%. A tanh foi a mais robusta, mantendo 95,2\% em $8\times64$, enquanto ReLU e GELU caíram para 92,3\% e 92,5\% na mesma configuração.
+
+Terceiro, \textbf{a largura atenua o efeito da profundidade}. Com 256 neurônios por camada, mesmo a sigmoide de 8 camadas chegou a 91,2\%. Camadas mais largas somam mais caminhos para o gradiente e tornam menos provável que todos os neurônios de uma camada saturem ou morram ao mesmo tempo. Em linha com \citet{lu2020}, a ReLU passou a apresentar neurônios mortos a partir de 4 camadas ocultas (2,6\% a 6,8\% das unidades), o que não ocorreu em nenhuma configuração com GELU, tanh ou sigmoide.
+
+\subsection{E3 --- Fluxo de gradiente}
+
+A Figura~\ref{fig:e3} mostra a norma do gradiente dos pesos de cada camada de uma rede com 10 camadas ocultas de 64 neurônios, logo após a inicialização. Com sigmoide, a norma cai de 0,80 na camada de saída para $7{,}9\times10^{-7}$ na primeira camada --- cerca de um milhão de vezes menor --- com redução aproximadamente constante de 4 vezes por camada. Esse valor coincide com o limite teórico dado pela derivada máxima da sigmoide (0,25) e confirma empiricamente a análise de \citet{hochreiter1998} e \citet{glorot2010}.
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.9\linewidth]{../../figures/fig5_e3_gradiente.png}
+\caption{E3 --- Norma do gradiente por camada na inicialização (média de 5 sementes; escala logarítmica). A camada 11 é a de saída.}
+\label{fig:e3}
+\end{figure}
+
+Nas outras sete ativações, a norma se manteve na mesma ordem de grandeza em todas as camadas. Tanh, SELU e Swish apresentaram o perfil mais uniforme (razão entre a primeira e a última camada de 1,37, 1,24 e 0,97, respectivamente). ReLU e Leaky ReLU mostraram uma redução moderada em direção à entrada (razão de 0,30). Isso indica que a combinação de inicialização adequada com ativações não saturantes ou centradas em zero preserva o sinal de erro ao longo da rede.
+
+\subsection{E4 --- Rede profunda}
+
+A Tabela~\ref{tab:e4} e a Figura~\ref{fig:e4} comparam a rede rasa do E1 com uma rede de 8 camadas ocultas de 64 neurônios (33.930 parâmetros). Todas as ativações perderam desempenho, mas em intensidades muito diferentes, e \textbf{a ordem entre elas mudou}. A GELU, melhor na rede rasa, caiu para o sexto lugar. A SELU passou a liderar (96,17\%), perdendo apenas 0,75 p.p., seguida pela tanh (95,61\%) e pela ELU (94,61\%).
+
+\begin{table}[!htbp]
+\centering
+\caption{E4 --- Rede $[64]\times8$ (5 sementes) comparada à rede rasa do E1.}
+\label{tab:e4}
+\small
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+Ativação & Rasa E1 (\%) & Profunda E4 (\%) & Variação (p.p.) & Neurônios mortos (\%) \\
+\midrule
+SELU       & 96,92 & \textbf{96,17 $\pm$ 0,95} & $-$0,75  & 0,00 \\
+Tanh       & 97,28 & 95,61 $\pm$ 0,82 & $-$1,67  & 0,00 \\
+ELU        & 96,97 & 94,61 $\pm$ 0,58 & $-$2,36  & 0,00 \\
+Swish      & 97,14 & 94,00 $\pm$ 1,48 & $-$3,14  & 0,00 \\
+Leaky ReLU & 97,14 & 93,00 $\pm$ 0,46 & $-$4,14  & 0,00 \\
+GELU       & 97,31 & 92,72 $\pm$ 0,75 & $-$4,58  & 0,00 \\
+ReLU       & 97,03 & 92,50 $\pm$ 1,04 & $-$4,53  & 6,25 \\
+Sigmoide   & 96,08 & 51,33 $\pm$ 17,70 & $-$44,75 & 0,00 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering
+\includegraphics[width=0.85\linewidth]{../../figures/fig6_e4_profunda.png}
+\caption{E1 vs.\ E4 --- Acurácia média ($\pm$ desvio-padrão) da rede rasa e da rede profunda para cada ativação.}
+\label{fig:e4}
+\end{figure}
+
+Os três melhores resultados vêm de ativações cuja saída tem média próxima de zero (tanh, ELU e SELU), propriedade que, segundo \citet{clevert2016}, reduz o deslocamento de viés entre camadas e aproxima o gradiente do gradiente natural. A liderança da SELU é coerente com a proposta de \citet{klambauer2017}, que a desenvolveram justamente para viabilizar redes totalmente conectadas profundas sem normalização explícita. A ReLU teve, em média, 6,25\% de neurônios mortos. A sigmoide falhou de forma instável (desvio-padrão de 17,7 p.p.; uma das sementes ficou em 20,3\%) e manteve perda de treino alta (0,91), o que caracteriza subajuste causado pelo gradiente que desaparece, e não sobreajuste.
+
+Nas demais ativações, a perda de treino chegou a praticamente zero enquanto a acurácia de teste caiu, indicando sobreajuste: com o dobro de parâmetros e nenhuma regularização, a rede profunda memoriza o conjunto de treino pequeno. Isso mostra que, sem técnicas como dropout ou normalização em lote, o ganho de capacidade da profundidade não se converte em generalização neste cenário.
+
+\subsection{Síntese}
+
+Os quatro experimentos convergem para uma mesma conclusão: \textbf{o efeito da função de ativação cresce com a profundidade}. Em duas camadas ocultas, trocar de ativação mudou a acurácia em menos de 0,4 p.p. entre as funções modernas; em oito camadas, a diferença entre a melhor (SELU) e a ReLU foi de 3,7 p.p., e a sigmoide perdeu 45 p.p. O mecanismo é visível no E3: cada camada multiplica o gradiente pela derivada da ativação, e pequenas diferenças por camada se acumulam exponencialmente.
+
+\subsection{Limitações}
+
+Os resultados se referem a um único conjunto de dados, pequeno e de baixa dimensão, e não devem ser generalizados diretamente para imagens maiores, texto ou séries temporais. Foram usados hiperparâmetros fixos para todas as configurações, e um ajuste específico por ativação poderia alterar a ordem observada. Não foram avaliados regularização, normalização em lote ou conexões residuais, que modificam substancialmente o comportamento de redes profundas. Por fim, E2 e E4 usaram 3 e 5 sementes, de modo que diferenças inferiores a cerca de 1 p.p. nesses experimentos devem ser interpretadas com cautela.
+
+\section{Conclusão}
+
+Este trabalho investigou a influência da função de ativação e da arquitetura no desempenho de redes MLP, com uma implementação própria em NumPy e 304 treinamentos no conjunto de dígitos manuscritos. Em redes rasas, as ativações modernas (ReLU, Leaky ReLU, ELU, SELU, GELU, Swish) e a tanh tiveram desempenho estatisticamente equivalente, em torno de 97\%; a diferença prática entre elas está na velocidade de convergência e no custo computacional, com a ReLU sendo a mais rápida por época e SELU e tanh as que convergiram em menos épocas. A sigmoide foi a única claramente inferior.
+
+À medida que a rede aprofunda, a escolha da ativação torna-se decisiva. A medição direta do gradiente comprovou que a sigmoide atenua o sinal de erro em cerca de quatro vezes por camada, impedindo o aprendizado das camadas iniciais. Ativações centradas em zero, em especial a SELU, foram as mais robustas em redes profundas, enquanto a ReLU sofreu com neurônios mortos. Quanto à arquitetura, redes largas e rasas superaram redes profundas neste problema, e a largura mostrou-se capaz de compensar parte dos efeitos negativos da profundidade.
+
+Como recomendação prática, para MLPs rasas a ReLU continua sendo uma escolha eficiente; para redes totalmente conectadas profundas sem normalização, SELU (com inicialização LeCun) ou tanh (com inicialização Xavier) são alternativas mais seguras, e a sigmoide deve ficar restrita à camada de saída. Como trabalhos futuros, sugere-se repetir o estudo em conjuntos maiores (como MNIST e Fashion-MNIST), incluir regularização, normalização em lote e conexões residuais, e ajustar a taxa de aprendizado para cada ativação.
+
+\bibliographystyle{plainnat}
+\begin{thebibliography}{99}
+\setlength{\itemsep}{0.25em}
+\small
+
+\bibitem[Alpaydin e Kaynak(1998)]{alpaydin1998}
+ALPAYDIN, E.; KAYNAK, C. \textit{Optical Recognition of Handwritten Digits} [conjunto de dados]. UCI Machine Learning Repository, 1998. DOI: 10.24432/C50P49. Disponível em: \url{https://archive.ics.uci.edu/dataset/80}. Acesso em: 6 dez. 2026.
+
+\bibitem[Clevert et~al.(2016)]{clevert2016}
+CLEVERT, D.-A.; UNTERTHINER, T.; HOCHREITER, S. Fast and accurate deep network learning by exponential linear units (ELUs). In: INTERNATIONAL CONFERENCE ON LEARNING REPRESENTATIONS (ICLR), 2016. Disponível em: \url{https://arxiv.org/abs/1511.07289}.
+
+\bibitem[Cybenko(1989)]{cybenko1989}
+CYBENKO, G. Approximation by superpositions of a sigmoidal function. \textit{Mathematics of Control, Signals and Systems}, v. 2, n. 4, p. 303--314, 1989. DOI: 10.1007/BF02551274.
+
+\bibitem[Dubey et~al.(2022)]{dubey2022}
+DUBEY, S. R.; SINGH, S. K.; CHAUDHURI, B. B. Activation functions in deep learning: a comprehensive survey and benchmark. \textit{Neurocomputing}, v. 503, p. 92--108, 2022. DOI: 10.1016/j.neucom.2022.06.111.
+
+\bibitem[Eldan e Shamir(2016)]{eldan2016}
+ELDAN, R.; SHAMIR, O. The power of depth for feedforward neural networks. In: CONFERENCE ON LEARNING THEORY (COLT), 29., 2016. \textit{Proceedings of Machine Learning Research}, v. 49, p. 907--940, 2016.
+
+\bibitem[Glorot e Bengio(2010)]{glorot2010}
+GLOROT, X.; BENGIO, Y. Understanding the difficulty of training deep feedforward neural networks. In: INTERNATIONAL CONFERENCE ON ARTIFICIAL INTELLIGENCE AND STATISTICS (AISTATS), 13., 2010. \textit{Proceedings of Machine Learning Research}, v. 9, p. 249--256, 2010.
+
+\bibitem[Glorot et~al.(2011)]{glorot2011}
+GLOROT, X.; BORDES, A.; BENGIO, Y. Deep sparse rectifier neural networks. In: INTERNATIONAL CONFERENCE ON ARTIFICIAL INTELLIGENCE AND STATISTICS (AISTATS), 14., 2011. \textit{Proceedings of Machine Learning Research}, v. 15, p. 315--323, 2011.
+
+\bibitem[Goodfellow et~al.(2016)]{goodfellow2016}
+GOODFELLOW, I.; BENGIO, Y.; COURVILLE, A. \textit{Deep learning}. Cambridge: MIT Press, 2016. Disponível em: \url{https://www.deeplearningbook.org}.
+
+\bibitem[Haykin(2001)]{haykin2001}
+HAYKIN, S. \textit{Redes neurais}: princípios e prática. 2. ed. Porto Alegre: Bookman, 2001.
+
+\bibitem[He et~al.(2015)]{he2015}
+HE, K.; ZHANG, X.; REN, S.; SUN, J. Delving deep into rectifiers: surpassing human-level performance on ImageNet classification. In: IEEE INTERNATIONAL CONFERENCE ON COMPUTER VISION (ICCV), 2015. \textit{Proceedings} [...]. p. 1026--1034.
+
+\bibitem[Hendrycks e Gimpel(2016)]{hendrycks2016}
+HENDRYCKS, D.; GIMPEL, K. Gaussian error linear units (GELUs). \textit{arXiv preprint}, arXiv:1606.08415, 2016. DOI: 10.48550/arXiv.1606.08415.
+
+\bibitem[Hochreiter(1998)]{hochreiter1998}
+HOCHREITER, S. The vanishing gradient problem during learning recurrent neural nets and problem solutions. \textit{International Journal of Uncertainty, Fuzziness and Knowledge-Based Systems}, v. 6, n. 2, p. 107--116, 1998. DOI: 10.1142/S0218488598000094.
+
+\bibitem[Hornik et~al.(1989)]{hornik1989}
+HORNIK, K.; STINCHCOMBE, M.; WHITE, H. Multilayer feedforward networks are universal approximators. \textit{Neural Networks}, v. 2, n. 5, p. 359--366, 1989. DOI: 10.1016/0893-6080(89)90020-8.
+
+\bibitem[Kingma e Ba(2015)]{kingma2015}
+KINGMA, D. P.; BA, J. Adam: a method for stochastic optimization. In: INTERNATIONAL CONFERENCE ON LEARNING REPRESENTATIONS (ICLR), 3., 2015. Disponível em: \url{https://arxiv.org/abs/1412.6980}.
+
+\bibitem[Klambauer et~al.(2017)]{klambauer2017}
+KLAMBAUER, G.; UNTERTHINER, T.; MAYR, A.; HOCHREITER, S. Self-normalizing neural networks. In: \textit{Advances in Neural Information Processing Systems 30} (NIPS 2017), p. 971--980, 2017.
+
+\bibitem[Lu et~al.(2020)]{lu2020}
+LU, L.; SHIN, Y.; SU, Y.; KARNIADAKIS, G. E. Dying ReLU and initialization: theory and numerical examples. \textit{Communications in Computational Physics}, v. 28, n. 5, p. 1671--1706, 2020. DOI: 10.4208/cicp.OA-2020-0165.
+
+\bibitem[Lu et~al.(2017)]{lu2017}
+LU, Z.; PU, H.; WANG, F.; HU, Z.; WANG, L. The expressive power of neural networks: a view from the width. In: \textit{Advances in Neural Information Processing Systems 30} (NIPS 2017), 2017.
+
+\bibitem[Maas et~al.(2013)]{maas2013}
+MAAS, A. L.; HANNUN, A. Y.; NG, A. Y. Rectifier nonlinearities improve neural network acoustic models. In: ICML WORKSHOP ON DEEP LEARNING FOR AUDIO, SPEECH AND LANGUAGE PROCESSING, 2013.
+
+\bibitem[Nair e Hinton(2010)]{nair2010}
+NAIR, V.; HINTON, G. E. Rectified linear units improve restricted Boltzmann machines. In: INTERNATIONAL CONFERENCE ON MACHINE LEARNING (ICML), 27., 2010. \textit{Proceedings} [...]. p. 807--814.
+
+\bibitem[Pedregosa et~al.(2011)]{pedregosa2011}
+PEDREGOSA, F. et al. Scikit-learn: machine learning in Python. \textit{Journal of Machine Learning Research}, v. 12, p. 2825--2830, 2011.
+
+\bibitem[Ramachandran et~al.(2017)]{ramachandran2017}
+RAMACHANDRAN, P.; ZOPH, B.; LE, Q. V. Searching for activation functions. \textit{arXiv preprint}, arXiv:1710.05941, 2017. DOI: 10.48550/arXiv.1710.05941.
+
+\bibitem[Rumelhart et~al.(1986)]{rumelhart1986}
+RUMELHART, D. E.; HINTON, G. E.; WILLIAMS, R. J. Learning representations by back-propagating errors. \textit{Nature}, v. 323, p. 533--536, 1986. DOI: 10.1038/323533a0.
+
+\end{thebibliography}
+
+\end{document}
